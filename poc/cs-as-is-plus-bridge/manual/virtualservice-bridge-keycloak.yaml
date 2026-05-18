@@ -1,0 +1,64 @@
+# Routes Flask bridge + Keycloak behind the same Istio Gateway Carbyne Stack already uses.
+#
+# Default gateway matches helmfile.d/0030.istio.yaml:
+#   CS_INGRESS_GATEWAY default = knative-serving/knative-ingress-gateway
+#
+# If your cluster uses the in-chart Gateway instead (no ingressGateway override),
+# gateways should reference only `cs-service-gateway` and this VirtualService should
+# live in namespace `default` — same as upstream carbynestack Istio chart routes.
+#
+# Apply:
+#   kubectl apply -f manual/virtualservice-bridge-keycloak.yaml
+#
+# Or patch `gateways:` after:
+#   kubectl get gateway -A
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: VirtualService
+metadata:
+  name: thymus-bridge-keycloak
+  namespace: default
+spec:
+  hosts:
+    - "*"
+  gateways:
+    - knative-serving/knative-ingress-gateway
+  http:
+    - name: flask-bridge
+      match:
+        - uri:
+            prefix: /iam/bridge/
+      route:
+        - destination:
+            host: flask-bridge-svc.default.svc.cluster.local
+            port:
+              number: 5000
+    - name: keycloak-stripped
+      match:
+        - uri:
+            prefix: /keycloak/
+      rewrite:
+        uri: /
+      route:
+        - destination:
+            host: keycloak.keycloak.svc.cluster.local
+            port:
+              number: 80
+    - name: keycloak-realms
+      match:
+        - uri:
+            prefix: /realms/
+      route:
+        - destination:
+            host: keycloak.keycloak.svc.cluster.local
+            port:
+              number: 80
+    - name: keycloak-resources
+      match:
+        - uri:
+            prefix: /resources/
+      route:
+        - destination:
+            host: keycloak.keycloak.svc.cluster.local
+            port:
+              number: 80

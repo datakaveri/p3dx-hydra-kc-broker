@@ -1,0 +1,275 @@
+#
+# Fork of carbynestack/deployments/helmfile.d/0080.thymus.yaml for Flask bridge + Keycloak.
+#
+# Changes vs upstream:
+#   - Hydra login/consent/logout → /iam/bridge/* ; issuer unchanged (PROTOCOL + PARTNER_FQDN → …/iam/oauth)
+#   - Hydra strategies.access_token: jwt (Ephemeral M2M + OPA paths need JWT Bearer, not opaque)
+#   - Kratos + self-service UI scaled/disabled (no Kratos UI login)
+#   - Hydra jobs/cronjobs: disable Istio sidecar injection (Helm --wait)
+#   - Hydra deployment: RollingUpdate maxSurge 0 + holdApplicationUntilProxyStarts
+#   - policyCatalogue replicaCount 0 (optional PoC; re-enable when catalogue image/policies needed)
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+{{- $isMaster := eq (requiredEnv "PLAYER_ID" | int) 0 }}
+{{- $fqdn := (printf "PARTNER_FQDN_%s" (requiredEnv "PLAYER_ID")) | requiredEnv }}
+{{- $url := printf "%s://%s" (env "PROTOCOL" | default "http") $fqdn }}
+
+repositories:
+  - name: carbynestack-oci
+    url: "ghcr.io/carbynestack"
+    oci: true
+  - name: kratos
+    url: https://k8s.ory.sh/helm/charts
+  - name: hydra
+    url: https://k8s.ory.sh/helm/charts
+  - name: kratos-selfservice-ui-node
+    url: https://k8s.ory.sh/helm/charts
+  - name: stackable-stable
+    url: https://repo.stackable.tech/repository/helm-stable
+
+releases:
+  - name: {{ requiredEnv "RELEASE_NAME" }}-opa-operator
+    chart: stackable-stable/opa-operator
+    version: "24.7.0"
+    wait: true
+  - name: {{ requiredEnv "RELEASE_NAME" }}-thymus
+    chart: carbynestack-oci/thymus
+    version: "0.6.2"
+    disableValidationOnInstall: true
+    needs:
+      - {{ requiredEnv "RELEASE_NAME" }}-opa-operator
+    values:
+      - thymus:
+          policyCatalogue:
+            replicaCount: 0
+            image:
+              registry: {{ env "THYMUS_IMAGE_REGISTRY" | default "ghcr.io" }}
+              repository: {{ env "THYMUS_IMAGE_REPOSITORY" | default "carbynestack/thymus/catalogue" }}
+              tag: {{ env "THYMUS_IMAGE_TAG" | default "0.2.1" }}
+              {{ if env "IMAGE_PULL_SECRET" }}
+              pullSecrets:
+                - {{ env "IMAGE_PULL_SECRET" }}
+              {{ end }}
+          gateway:
+            enabled: false
+            metadata:
+              name: {{ env "CS_INGRESS_GATEWAY" | default "knative-serving/knative-ingress-gateway" | quote }}
+          users:
+            enabled: false
+      - kratos:
+          replicaCount: 0
+          courier:
+            enabled: false
+          automigration:
+            enabled: false
+          kratos:
+            automigration:
+              enabled: false
+            config:
+              session:
+                cookie:
+                  domain: {{ $fqdn }}
+              cookies:
+                domain: {{ $fqdn }}
+              serve:
+                public:
+                  base_url: {{ $url }}/iam
+                admin:
+                  base_url: {{ $url }}/iam/admin
+              selfservice:
+                default_browser_return_url: {{ $url }}/iam/ui
+                allowed_return_urls:
+                  - {{ $url }}/iam/ui
+                flows:
+                  error:
+                    ui_url: {{ $url }}/iam/ui/error
+                  settings:
+                    ui_url: {{ $url }}/iam/ui/settings
+                  logout:
+                    after:
+                      default_browser_return_url: {{ $url }}/iam/ui/login
+                  login:
+                    ui_url: {{ $url }}/iam/ui/login
+                  registration:
+                    ui_url: {{ $url }}/iam/ui/registration
+              secrets:
+                default:
+                  - {{ env "THYMUS_SECRET" | default "CHANGE_THIS_VERY_INSECURE_SECRET" | quote }}
+              oauth2_provider:
+                url: http://{{ requiredEnv "RELEASE_NAME" }}-thymus-hydra-admin:4445
+          cronjob:
+            cleanup:
+              enabled: false
+          deployment:
+            extraEnv:
+              - name: DB_USER
+                valueFrom:
+                  secretKeyRef:
+                    name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: username
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: password
+              - name: DSN
+                value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/kratos
+            automigration:
+              extraEnv:
+                - name: DB_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                      key: username
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                      key: password
+                - name: DSN
+                  value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/kratos
+          statefulSet:
+            extraEnv:
+              - name: DB_USER
+                valueFrom:
+                  secretKeyRef:
+                    name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: username
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: password
+              - name: DSN
+                value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/kratos
+          job:
+            extraEnv:
+              - name: DB_USER
+                valueFrom:
+                  secretKeyRef:
+                    name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: username
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: kratos.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: password
+              - name: DSN
+                value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/kratos
+      - hydra:
+          deployment:
+            strategy:
+              type: RollingUpdate
+              rollingUpdate:
+                maxUnavailable: 1
+                maxSurge: 0
+            podAnnotations:
+              proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
+            extraEnv:
+              - name: DB_USER
+                valueFrom:
+                  secretKeyRef:
+                    name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: username
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: password
+              - name: DSN
+                value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/hydra
+            automigration:
+              extraEnv:
+                - name: DB_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                      key: username
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                      key: password
+                - name: DSN
+                  value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/hydra
+          job:
+            podMetadata:
+              annotations:
+                sidecar.istio.io/inject: "false"
+            extraEnv:
+              - name: DB_USER
+                valueFrom:
+                  secretKeyRef:
+                    name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: username
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                    key: password
+              - name: DSN
+                value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/hydra
+          cronjob:
+            janitor:
+              podMetadata:
+                annotations:
+                  sidecar.istio.io/inject: "false"
+              extraEnv:
+                - name: DB_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                      key: username
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: hydra.cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms.credentials.postgresql.acid.zalan.do
+                      key: password
+                - name: DSN
+                  value: postgres://$(DB_USER):$(DB_PASSWORD)@cs-{{ requiredEnv "RELEASE_NAME" }}-postgres-dbms:5432/hydra
+          hydra:
+            dev: true
+            automigration:
+              enabled: true
+            config:
+              serve:
+                cookies:
+                  same_site_mode: Lax
+                  domain: {{ $fqdn }}
+              urls:
+                self:
+                  issuer: {{ $url }}/iam/oauth
+                consent: {{ $url }}/iam/bridge/consent
+                login: {{ $url }}/iam/bridge/login
+                logout: {{ $url }}/iam/bridge/logout
+                identity_provider:
+                  publicUrl: {{ $url }}/iam/bridge
+                  url: {{ $url }}/iam/bridge
+              strategies:
+                access_token: jwt
+              ttl:
+                access_token: 5m
+                refresh_token: 30m
+                id_token: 5m
+                auth_code: 1m
+              secrets:
+                system:
+                  - {{ env "THYMUS_SECRET" | default "CHANGE_THIS_VERY_INSECURE_SECRET" | quote }}
+              oidc:
+                subject_identifiers:
+                  pairwise:
+                    salt: {{ env "THYMUS_SECRET" | default "CHANGE_THIS_VERY_INSECURE_SECRET" | quote }}
+              log:
+                level: info
+        kratos-selfservice-ui-node:
+          replicaCount: 0
+          deployment:
+            extraEnv:
+              - name: HYDRA_ADMIN_URL
+                value: http://{{ requiredEnv "RELEASE_NAME" }}-thymus-hydra-admin:4445
+          kratosPublicUrl: http://{{ requiredEnv "RELEASE_NAME" }}-thymus-kratos-public:80
+          kratosBrowserUrl: {{ $url }}/iam
+          config:
+            csrfCookieName: {{ requiredEnv "RELEASE_NAME" }}-thymus

@@ -1,0 +1,33 @@
+{
+  "prime": 198766463529478683931867765928436695041,
+  "r": 141515903391459779531506841503331516415,
+  "noSslValidation": true,
+  "trustedCertificates": [],
+  "providers": [
+    {
+      "id": 1,
+      "baseUrl": "https://$APOLLO_FQDN/",
+      "amphoraServiceUrl": "https://$APOLLO_FQDN/amphora",
+      "castorServiceUrl": "https://$APOLLO_FQDN/castor",
+      "ephemeralServiceUrl": "https://$APOLLO_FQDN/",
+      "thymusServiceUrl": "https://$APOLLO_FQDN/iam/policies",
+      "oauth2ClientId": "$APOLLO_OAUTH2_CLIENT_ID",
+      "oauth2AuthEndpointUri": "https://$APOLLO_FQDN/iam/oauth/oauth2/auth",
+      "oauth2TokenEndpointUri": "https://$APOLLO_FQDN/iam/oauth/oauth2/token",
+      "oauth2CallbackUrl": "http://127.0.0.1:32768/callback"
+    },
+    {
+      "id": 2,
+      "baseUrl": "https://$STARBUCK_FQDN/",
+      "amphoraServiceUrl": "https://$STARBUCK_FQDN/amphora",
+      "castorServiceUrl": "https://$STARBUCK_FQDN/castor",
+      "ephemeralServiceUrl": "https://$STARBUCK_FQDN/",
+      "thymusServiceUrl": "https://$STARBUCK_FQDN/iam/policies",
+      "oauth2ClientId": "$STARBUCK_OAUTH2_CLIENT_ID",
+      "oauth2AuthEndpointUri": "https://$STARBUCK_FQDN/iam/oauth/oauth2/auth",
+      "oauth2TokenEndpointUri": "https://$STARBUCK_FQDN/iam/oauth/oauth2/token",
+      "oauth2CallbackUrl": "http://127.0.0.1:32768/callback"
+    }
+  ],
+  "rinv": 133854242216446749056083838363708373830
+}

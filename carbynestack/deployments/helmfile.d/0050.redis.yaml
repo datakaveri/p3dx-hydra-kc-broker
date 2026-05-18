@@ -1,0 +1,31 @@
+#
+# Copyright (c) 2021-2025 - for information on the respective copyright owner
+# see the NOTICE file and/or the repository https://github.com/carbynestack/carbynestack.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+#
+# Deploys a Redis key-value store with peristence using Persistent Volume Claims
+#
+# Chart via Docker Hub OCI (recommended post Bitnami catalog changes); runtime images
+# use docker.io/bitnamilegacy/* — see https://github.com/bitnami/charts/issues/35164
+#
+# References:
+#     https://artifacthub.io/packages/helm/bitnami/redis/
+#
+releases:
+  - name: {{ requiredEnv "RELEASE_NAME" }}-redis
+    chart: oci://registry-1.docker.io/bitnamicharts/redis
+    version: "17.14.6"
+    wait: true
+    values:
+      - architecture: standalone
+        auth:
+          enabled: false
+        master:
+          persistence:
+            enabled: {{ env "REDIS_PERSISTENCE_ENABLED" | default true }}
+            size: {{ env "REDIS_PERSISTENCE_SIZE" | default "1Gi" }}
+        image:
+          repository: bitnamilegacy/redis
