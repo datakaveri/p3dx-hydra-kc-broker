@@ -1,0 +1,89 @@
+# Flask bridge Deployment + Service for the Thymus Keycloak Bridge PoC.
+# Deployed into the `default` namespace so it shares the Istio gateway
+# (cs-service-gateway) with Hydra.
+# The image cs-bridge:latest must be pre-loaded via `kind load docker-image`.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: bridge-secrets
+  namespace: default
+type: Opaque
+stringData:
+  BRIDGE_CLIENT_SECRET: "cs-bridge-secret-poc"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flask-bridge
+  namespace: default
+  labels:
+    app: flask-bridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flask-bridge
+  template:
+    metadata:
+      labels:
+        app: flask-bridge
+    spec:
+      containers:
+        - name: bridge
+          image: cs-bridge:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+          env:
+            # Must match Helm Thymus release: http://<RELEASE_NAME>-thymus-hydra-admin:4445 (default CS: cs)
+            - name: HYDRA_ADMIN_URL
+              value: "http://cs-thymus-hydra-admin:4445"
+            # Browser redirects must use an ingress/public URL.
+            - name: KEYCLOAK_BROWSER_BASE_URL
+              value: "http://172.18.255.200.sslip.io/keycloak"
+            # Backend token/JWKS calls stay inside the cluster.
+            - name: KEYCLOAK_INTERNAL_BASE_URL
+              value: "http://keycloak.keycloak.svc.cluster.local"
+            # Legacy fallback for older bridge code paths.
+            - name: KEYCLOAK_BASE_URL
+              value: "http://keycloak.keycloak.svc.cluster.local"
+            - name: KEYCLOAK_REALM
+              value: "data-exchange"
+            - name: BRIDGE_CLIENT_ID
+              value: "cs-bridge"
+            - name: BRIDGE_CALLBACK_URL
+              value: "http://172.18.255.200.sslip.io/iam/bridge/login/callback"
+            - name: REQUIRED_ROLE
+              value: "amphora:write"
+            - name: BRIDGE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: bridge-secrets
+                  key: BRIDGE_CLIENT_SECRET
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flask-bridge-svc
+  namespace: default
+spec:
+  selector:
+    app: flask-bridge
+  ports:
+    - name: http
+      port: 5000
+      targetPort: 5000
+  type: ClusterIP
