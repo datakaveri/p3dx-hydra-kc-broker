@@ -8,7 +8,7 @@
 # live in namespace `default` — same as upstream carbynestack Istio chart routes.
 #
 # Apply:
-#   kubectl apply -f manual/virtualservice-bridge-keycloak.yaml
+#   kubectl apply -f carbynestack/deployments/overlay/virtualservice-bridge-keycloak.yaml
 #
 # Or patch `gateways:` after:
 #   kubectl get gateway -A

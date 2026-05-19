@@ -9,15 +9,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-POC_ROOT="$(cd "${ROOT}/.." && pwd)"
+OVERLAY="${ROOT}/carbynestack/deployments/overlay"
 
 log() { echo -e "\033[1;33m[teardown] $*\033[0m"; }
 
 log "Deleting manual overlay (VirtualService, bridge, OAuth2Client, Keycloak)"
-kubectl delete -f "${ROOT}/manual/virtualservice-bridge-keycloak.yaml" --ignore-not-found
-kubectl delete -f "${POC_ROOT}/03-bridge/manifests/bridge.yaml" --ignore-not-found
-kubectl delete -f "${POC_ROOT}/01-thymus/oauth2client.yaml" --ignore-not-found
-kubectl delete -f "${POC_ROOT}/02-keycloak/keycloak.yaml" --ignore-not-found || true
+kubectl delete -f "${OVERLAY}/virtualservice-bridge-keycloak.yaml" --ignore-not-found
+kubectl delete -f "${OVERLAY}/bridge.yaml" --ignore-not-found
+kubectl delete -f "${OVERLAY}/oauth2client.yaml" --ignore-not-found
+kubectl delete -f "${OVERLAY}/keycloak.yaml" --ignore-not-found || true
 kubectl delete namespace keycloak --ignore-not-found --wait=true
 
 cd "${ROOT}"

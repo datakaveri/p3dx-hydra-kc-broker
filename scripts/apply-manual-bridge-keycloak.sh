@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Apply Keycloak + Flask bridge after `helmfile sync` from poc/cs-as-is-plus-bridge/
+# Apply Keycloak + Flask bridge after `helmfile sync` from the repository root.
 #
 # Prerequisites:
-#   - Thymus deployed via 0080.thymus.bridge.yaml (Hydra → bridge URLs)
+#   - Thymus deployed via carbynestack/deployments/helmfile.d/0080.thymus.bridge.yaml
 #   - kubectl context pointing at target cluster
 #   - jq and curl (Keycloak Admin API: sync cs-bridge Valid Redirect URIs to PUBLIC_BASE)
 #   - kind only: docker + kind load docker-image cs-bridge:latest --name <cluster>
@@ -36,7 +36,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-POC_ROOT="$(cd "${ROOT}/.." && pwd)"
+OVERLAY="${ROOT}/carbynestack/deployments/overlay"
 CLUSTER_NAME="${CLUSTER_NAME:-}"
 RELEASE_NAME="${RELEASE_NAME:-cs}"
 
@@ -126,8 +126,8 @@ else
   kubectl create namespace keycloak --dry-run=client -o yaml | kubectl apply -f -
   kubectl label namespace keycloak istio-injection=enabled --overwrite
 
-  log "Applying Keycloak manifests from poc/02-keycloak"
-  kubectl apply -f "${POC_ROOT}/02-keycloak/keycloak.yaml"
+  log "Applying Keycloak manifests from carbynestack/deployments/overlay/"
+  kubectl apply -f "${OVERLAY}/keycloak.yaml"
 
   log "Waiting for Keycloak Deployment"
   kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
@@ -149,7 +149,7 @@ fi
 
 log "Building and loading bridge image (optional if image already in cluster)"
 if command -v docker >/dev/null 2>&1; then
-  docker build -t cs-bridge:latest "${POC_ROOT}/03-bridge/app/"
+  docker build -t cs-bridge:latest "${ROOT}/bridge/app/"
   if [[ -n "${CLUSTER_NAME}" ]] && command -v kind >/dev/null 2>&1; then
     # kind load only affects the named cluster; kubectl apply uses current context — mismatch → ImagePullBackOff on docker.io/library/cs-bridge:latest
     if [[ "${SKIP_KIND_CLUSTER_CHECK:-}" != "1" ]] && command -v kubectl >/dev/null 2>&1; then
@@ -172,7 +172,7 @@ if command -v docker >/dev/null 2>&1; then
 fi
 
 log "Applying Flask bridge manifest"
-kubectl apply -f "${POC_ROOT}/03-bridge/manifests/bridge.yaml"
+kubectl apply -f "${OVERLAY}/bridge.yaml"
 
 KC_BROWSER="${KEYCLOAK_BROWSER_BASE_URL:-${PUBLIC_BASE}/keycloak}"
 KC_INTERNAL="${KEYCLOAK_INTERNAL_BASE_URL:-http://keycloak.keycloak.svc.cluster.local}"
@@ -203,7 +203,7 @@ kubectl -n default set env deployment/flask-bridge \
 kubectl rollout status deployment/flask-bridge -n default --timeout=180s
 
 log "Applying VirtualService for /iam/bridge + Keycloak paths"
-kubectl apply -f "${ROOT}/manual/virtualservice-bridge-keycloak.yaml"
+kubectl apply -f "${OVERLAY}/virtualservice-bridge-keycloak.yaml"
 
 log "AuthorizationPolicy: allow anonymous ingress paths (Keycloak + Ephemeral + inter-VCP M2M)"
 if command -v jq >/dev/null 2>&1; then
@@ -365,19 +365,18 @@ else
 fi
 
 log "Applying OAuth2Client override (Hydra maester)"
-kubectl apply -f "${POC_ROOT}/01-thymus/oauth2client.yaml"
+kubectl apply -f "${OVERLAY}/oauth2client.yaml"
 
 log "Done. Next:"
 if [[ "${SKIP_KEYCLOAK:-}" == "1" ]]; then
   echo "  (SKIP_KEYCLOAK) Ensure Keycloak client cs-bridge includes redirect URI: ${PUBLIC_BASE}/iam/bridge/login/callback"
 fi
 echo "  1) Confirm Gateway name: kubectl get gateway -A"
-echo "     If bridge VS does not receive traffic, edit gateways: in ${ROOT}/manual/virtualservice-bridge-keycloak.yaml"
-echo "  2) Align JWT policies (issuer = ${PUBLIC_BASE}/iam/oauth) — see README \"JWT / AuthorizationPolicy\""
-echo "  3) cs CLI config: oauth endpoints under ${PUBLIC_BASE}/iam/oauth/"
-echo "  4) Update ~/.cs/config oauth2ClientId after each Thymus/Hydra reinstall (see README invalid_client):"
+echo "     If bridge VS does not receive traffic, edit gateways: in ${OVERLAY}/virtualservice-bridge-keycloak.yaml"
+echo "  2) cs CLI config: oauth endpoints under ${PUBLIC_BASE}/iam/oauth/"
+echo "  3) Update ~/.cs/config oauth2ClientId after each Thymus/Hydra reinstall:"
 echo "       ${ROOT}/scripts/print-thymus-oauth-client-id.sh"
-echo "  5) kind / MetalLB: if curl to ${PUBLIC_BASE} fails with connection refused, reach ingress via node IP + NodePort:"
+echo "  4) kind / MetalLB: if curl to ${PUBLIC_BASE} fails with connection refused, reach ingress via node IP + NodePort:"
 echo "       http_port=\$(kubectl get svc istio-ingressgateway -n istio-system -o jsonpath='{.spec.ports[?(@.name==\"http2\")].nodePort}')"
 echo "       node_ip=\$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type==\"InternalIP\")].address}')"
 echo "       curl -sS \"http://\${node_ip}:\${http_port}/iam/oauth/health/alive\""

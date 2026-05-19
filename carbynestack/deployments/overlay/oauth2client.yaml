@@ -6,7 +6,7 @@
 #
 # When Hydra or its DB is recreated, Maester may issue a NEW client UUID —
 # refresh `~/.cs/config` `oauth2ClientId` from `kubectl get secret thymus-client-secret`
-# or `poc/cs-as-is-plus-bridge/scripts/print-thymus-oauth-client-id.sh` (Hydra
+# or `./scripts/print-thymus-oauth-client-id.sh` (Hydra
 # rejects unknown client_id → invalid_client in the browser).
 #
 # Differences from the chart default:
