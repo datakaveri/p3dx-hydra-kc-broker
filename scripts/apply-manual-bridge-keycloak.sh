@@ -192,12 +192,23 @@ log "Patching bridge URLs (Hydra Admin must match Helm release name)"
 log "  KEYCLOAK_BROWSER_BASE_URL=${KC_BROWSER}"
 log "  KEYCLOAK_INTERNAL_BASE_URL=${KC_INTERNAL}"
 log "  KEYCLOAK_TLS_VERIFY=${KC_TLS_VERIFY}"
+# Keycloak token `iss` follows KC_HOSTNAME (host root), not the /keycloak Istio path prefix.
+KC_ISSUER="${KEYCLOAK_ISSUER:-}"
+if [[ -z "${KC_ISSUER}" ]]; then
+  kbb="${KC_BROWSER%/}"
+  if [[ "${kbb}" == */keycloak ]]; then
+    KC_ISSUER="${kbb%/keycloak}/realms/data-exchange"
+  else
+    KC_ISSUER="${kbb}/realms/data-exchange"
+  fi
+fi
 kubectl -n default set env deployment/flask-bridge \
   HYDRA_ADMIN_URL="http://${RELEASE_NAME}-thymus-hydra-admin:4445" \
   KEYCLOAK_BROWSER_BASE_URL="${KC_BROWSER}" \
   KEYCLOAK_INTERNAL_BASE_URL="${KC_INTERNAL}" \
   KEYCLOAK_BASE_URL="${KC_LEGACY}" \
   KEYCLOAK_TLS_VERIFY="${KC_TLS_VERIFY}" \
+  KEYCLOAK_ISSUER="${KC_ISSUER}" \
   BRIDGE_CALLBACK_URL="${PUBLIC_BASE}/iam/bridge/login/callback"
 
 kubectl rollout status deployment/flask-bridge -n default --timeout=180s

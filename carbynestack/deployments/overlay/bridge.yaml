@@ -54,8 +54,6 @@ spec:
               value: "cs-bridge"
             - name: BRIDGE_CALLBACK_URL
               value: "http://172.18.255.200.sslip.io/iam/bridge/login/callback"
-            - name: REQUIRED_ROLE
-              value: "amphora:write"
             - name: BRIDGE_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:

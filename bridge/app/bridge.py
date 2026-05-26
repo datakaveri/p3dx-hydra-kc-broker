@@ -5,11 +5,11 @@ Flow:
   Browser → Hydra → GET /iam/bridge/login?login_challenge=
     → Bridge initiates Keycloak OIDC (auth_code), state=login_challenge
   Keycloak → GET /iam/bridge/login/callback?code=…&state=login_challenge
-    → Bridge validates Keycloak ID token, checks amphora:write role
+    → Bridge validates Keycloak ID token (signature + iss)
     → Bridge calls Hydra Admin PUT /login/accept (or /reject)
   Hydra → GET /iam/bridge/consent?consent_challenge=
-    → Bridge reads context.keycloak_roles set at login
-    → Bridge calls Hydra Admin PUT /consent/accept with filtered scopes
+    → Bridge grants scopes requested by the CLI (Hydra authorize)
+    → Bridge calls Hydra Admin PUT /consent/accept
   Browser lands at CLI callback with Hydra auth code.
 
 Design: stateless. The Hydra login_challenge travels as OIDC `state`.
@@ -24,11 +24,11 @@ Environment variables:
                               (set automatically by apply-manual-bridge-keycloak.sh when
                                KEYCLOAK_INTERNAL_BASE_URL is https:// — matches NO_SSL_VALIDATION=true)
   KEYCLOAK_REALM              e.g. data-exchange
+  KEYCLOAK_ISSUER             optional; default issuer from Keycloak hostname (strips /keycloak Istio prefix)
   BRIDGE_CLIENT_ID            e.g. cs-bridge
   BRIDGE_CLIENT_SECRET        e.g. cs-bridge-secret-poc
   BRIDGE_CALLBACK_URL         e.g. https://172.18.1.128.sslip.io/iam/bridge/login/callback
                               (scheme+host used to derive Hydra logout URL for this cluster)
-  REQUIRED_ROLE               e.g. amphora:write
 """
 import os
 import ssl
@@ -62,7 +62,24 @@ KEYCLOAK_REALM = os.environ["KEYCLOAK_REALM"]
 BRIDGE_CLIENT_ID = os.environ["BRIDGE_CLIENT_ID"]
 BRIDGE_CLIENT_SECRET = os.environ["BRIDGE_CLIENT_SECRET"]
 BRIDGE_CALLBACK_URL = os.environ["BRIDGE_CALLBACK_URL"]
-REQUIRED_ROLE = os.environ.get("REQUIRED_ROLE", "amphora:write")
+
+
+def _keycloak_issuer_from_browser_base(browser_base: str, realm: str) -> str:
+    """Derive Keycloak token `iss` from the browser-reachable base URL.
+
+    Istio exposes Keycloak under /keycloak, but KC_HOSTNAME is the host root, so tokens
+    carry iss=https://host/realms/{realm} — not …/keycloak/realms/{realm}.
+    """
+    base = browser_base.rstrip("/")
+    if base.endswith("/keycloak"):
+        base = base[: -len("/keycloak")]
+    return f"{base}/realms/{realm}"
+
+
+KEYCLOAK_ISSUER = os.environ.get(
+    "KEYCLOAK_ISSUER",
+    _keycloak_issuer_from_browser_base(KEYCLOAK_BROWSER_BASE_URL, KEYCLOAK_REALM),
+).rstrip("/")
 
 # TLS verification for backend calls to Keycloak (token exchange + JWKS fetch).
 # Set KEYCLOAK_TLS_VERIFY=false when KEYCLOAK_INTERNAL_BASE_URL is https:// with a
@@ -87,9 +104,6 @@ HYDRA_PUBLIC_LOGOUT_URL = (
     or f"{_cb_parsed.scheme}://{_cb_parsed.netloc}/iam/oauth"
 ) + "/oauth2/sessions/logout"
 
-# Scopes always granted regardless of role (OIDC basics)
-ALWAYS_GRANT = {"openid", "offline", "email", "profile"}
-
 # Keycloak OIDC endpoints:
 # - Browser auth URL must be browser-reachable (ingress/public DNS).
 # - Token/JWKS endpoints should remain cluster-internal for backend calls.
@@ -100,8 +114,8 @@ KC_TOKEN_URL = f"{KC_INTERNAL_BASE}/protocol/openid-connect/token"
 KC_CERTS_URL = f"{KC_INTERNAL_BASE}/protocol/openid-connect/certs"
 
 log.info(
-    "Bridge config: KC_TOKEN=%s KC_CERTS=%s KC_VERIFY=%s logout=%s",
-    KC_TOKEN_URL, KC_CERTS_URL, KC_VERIFY, HYDRA_PUBLIC_LOGOUT_URL,
+    "Bridge config: KC_ISSUER=%s KC_TOKEN=%s KC_CERTS=%s KC_VERIFY=%s logout=%s",
+    KEYCLOAK_ISSUER, KC_TOKEN_URL, KC_CERTS_URL, KC_VERIFY, HYDRA_PUBLIC_LOGOUT_URL,
 )
 
 
@@ -178,6 +192,32 @@ def _hydra_login_context(subject, realm_roles, kc_email, kc_email_verified, kc_a
         "kc_email_verified": "true" if kc_email_verified else "false",
         "kc_amr_json": json.dumps(kc_amr),
     }
+
+
+def _validate_keycloak_id_token(id_token_raw: str) -> dict:
+    """Verify Keycloak ID token signature, expiry, and issuer (fail closed)."""
+    jwk_client = pyjwt.PyJWKClient(KC_CERTS_URL, ssl_context=_KC_SSL_CTX)
+    signing_key = jwk_client.get_signing_key_from_jwt(id_token_raw)
+    # Keycloak often sets `aud` to "account" or multiple audiences — do not require client_id match.
+    try:
+        claims = pyjwt.decode(
+            id_token_raw,
+            signing_key.key,
+            algorithms=["RS256"],
+            issuer=KEYCLOAK_ISSUER,
+            options={"verify_aud": False},
+        )
+    except pyjwt.exceptions.InvalidIssuerError:
+        unverified = pyjwt.decode(id_token_raw, options={"verify_signature": False})
+        log.error(
+            "Keycloak ID token issuer mismatch: token iss=%r expected=%r",
+            unverified.get("iss"),
+            KEYCLOAK_ISSUER,
+        )
+        raise
+    if not claims.get("sub"):
+        raise pyjwt.exceptions.InvalidTokenError("missing sub claim")
+    return claims
 
 
 # ---------------------------------------------------------------------------
@@ -322,57 +362,19 @@ def login_callback():
         return error_page("Keycloak did not return an id_token.", 502)
 
     try:
-        jwk_client = pyjwt.PyJWKClient(KC_CERTS_URL, ssl_context=_KC_SSL_CTX)
-        signing_key = jwk_client.get_signing_key_from_jwt(id_token_raw)
-        # Keycloak often sets `aud` to "account" or multiple audiences — do not require client_id match.
-        claims = pyjwt.decode(
-            id_token_raw,
-            signing_key.key,
-            algorithms=["RS256"],
-            options={"verify_aud": False},
-        )
+        claims = _validate_keycloak_id_token(id_token_raw)
     except pyjwt.exceptions.PyJWTError as e:
-        log.warning("Signed JWT verification failed (%s); decoding without verification (PoC fallback)", e)
-        try:
-            claims = pyjwt.decode(
-                id_token_raw,
-                options={"verify_signature": False, "verify_aud": False},
-            )
-        except pyjwt.exceptions.PyJWTError as e2:
-            log.error("JWT decode failed: %s", e2)
-            return error_page(f"Invalid Keycloak token: {e2}", 401)
+        log.error("Keycloak ID token validation failed: %s", e)
+        return error_page(f"Invalid Keycloak token: {e}", 401)
 
     log.debug("Keycloak claims: %s", json.dumps(claims, default=str))
 
-    subject = claims.get("sub")
-    # Keycloak puts realm roles at realm_access.roles
+    subject = claims["sub"]
     realm_roles = claims.get("realm_access", {}).get("roles", [])
     kc_email = claims.get("email")
     kc_email_verified = claims.get("email_verified")
     kc_amr = _normalize_amr(claims.get("amr"))
-    log.info("Subject=%s realm_roles=%s", subject, realm_roles)
-
-    # Role check — fail fast before issuing any Hydra token
-    if REQUIRED_ROLE not in realm_roles:
-        log.warning(
-            "Subject %s lacks required role %s (has %s) — rejecting",
-            subject,
-            REQUIRED_ROLE,
-            realm_roles,
-        )
-        result = hydra_put(
-            "/admin/oauth2/auth/requests/login/reject",
-            {
-                "error": "access_denied",
-                "error_description": (
-                    f"User does not have the required role '{REQUIRED_ROLE}' "
-                    "to access this service."
-                ),
-                "status_code": 403,
-            },
-            params={"login_challenge": challenge},
-        )
-        return redirect(result["redirect_to"])
+    log.info("Subject=%s iss=%s realm_roles=%s", subject, claims.get("iss"), realm_roles)
 
     ctx = _hydra_login_context(subject, realm_roles, kc_email, kc_email_verified, kc_amr)
     try:
@@ -428,34 +430,13 @@ def consent():
         subject, requested_scopes, keycloak_roles,
     )
 
-    # Scope entitlement mapping: role → additional scopes it unlocks
-    role_scope_map = {
-        REQUIRED_ROLE: {"amphora:write"},
-    }
-
-    # Start with always-granted scopes, then add role-gated ones
-    entitled_scopes = set(ALWAYS_GRANT)
-    for role, scopes in role_scope_map.items():
-        if role in keycloak_roles:
-            entitled_scopes |= scopes
-
-    # OIDC basics: intersection of requested ∩ entitled (user asked only for openid/offline/email).
-    grant_scope = set(requested_scopes & entitled_scopes)
-
-    # Role-gated scopes (e.g. amphora:write): grant when the user has the Keycloak role
-    # even if the CS CLI did not request them in the authorize URL (LoginCommand only
-    # sends openid offline email). Hydra OAuth2Client spec.scope is still the ceiling.
-    for role, scopes in role_scope_map.items():
-        if role in keycloak_roles:
-            grant_scope |= scopes
-
-    # Always include openid if it was requested (OIDC requirement)
+    # Grant only scopes the CLI requested in the Hydra authorize URL.
+    grant_scope = set(requested_scopes)
     if "openid" in requested_scopes:
         grant_scope.add("openid")
-
     grant_scope = list(grant_scope)
 
-    log.info("Granting scopes: %s (from requested %s, entitled %s)", grant_scope, requested_scopes, entitled_scopes)
+    log.info("Granting scopes: %s", grant_scope)
 
     # Hydra merges session.id_token into the issued OIDC ID token.
     # Align with typical CS deployments: email, email_verified, amr.
