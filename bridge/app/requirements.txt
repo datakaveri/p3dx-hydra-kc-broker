@@ -1,4 +1,4 @@
 Flask==3.0.3
 requests==2.32.3
 PyJWT[crypto]==2.8.0
-cryptography==42.0.8
+cryptography==48.0.1
