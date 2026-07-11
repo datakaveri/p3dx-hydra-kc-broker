@@ -5,18 +5,19 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+repositories:
+  - name: bitnami
+    url: "https://charts.bitnami.com/bitnami"
+
 #
 # Deploys a Redis key-value store with peristence using Persistent Volume Claims
-#
-# Chart via Docker Hub OCI (recommended post Bitnami catalog changes); runtime images
-# use docker.io/bitnamilegacy/* — see https://github.com/bitnami/charts/issues/35164
 #
 # References:
 #     https://artifacthub.io/packages/helm/bitnami/redis/
 #
 releases:
   - name: {{ requiredEnv "RELEASE_NAME" }}-redis
-    chart: oci://registry-1.docker.io/bitnamicharts/redis
+    chart: bitnami/redis
     version: "17.14.6"
     wait: true
     values:

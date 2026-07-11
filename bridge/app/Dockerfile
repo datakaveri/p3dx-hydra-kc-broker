@@ -1,13 +1,17 @@
-FROM python:3.11-slim
+FROM golang:1.23-alpine AS build
 
-WORKDIR /app
+WORKDIR /src
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY go.mod go.sum ./
+RUN go mod download
 
-COPY bridge.py .
+COPY *.go ./
+RUN CGO_ENABLED=0 go build -o /out/bridge .
 
-ENV PYTHONUNBUFFERED=1
+FROM gcr.io/distroless/static-debian12
+
+COPY --from=build /out/bridge /bridge
+
 EXPOSE 5000
 
-CMD ["python", "bridge.py"]
+ENTRYPOINT ["/bridge"]

@@ -1,0 +1,39 @@
+#
+# Copyright (c) 2026 - for information on the respective copyright owner
+# see the NOTICE file and/or the repository https://github.com/carbynestack/carbynestack.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+image:
+  repository: cs-bridge
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Hydra Admin API, e.g. http://cs-thymus-hydra-admin:4445
+hydraAdminUrl:
+
+# Keycloak is external to this chart: bring your own instance and provide the
+# base URLs at which it is reachable from the three different vantage points
+# that matter (browser, in-cluster pods, and wherever you run the Keycloak
+# Admin API sync script) — see scripts/apply-manual-bridge-keycloak.sh.
+keycloak:
+  realm: data-exchange
+  # Browser-reachable base URL, e.g. https://keycloak.example.org
+  browserBaseUrl:
+  # Base URL reachable from pods in this cluster, e.g. https://keycloak.example.org
+  internalBaseUrl:
+  # Set to false to skip TLS verification for backend Keycloak calls (self-signed certs)
+  tlsVerify: true
+
+bridge:
+  clientId: cs-bridge
+  clientSecret:
+  # e.g. https://172.18.1.128.sslip.io/iam/bridge/login/callback
+  callbackUrl:
+  requiredRole:
+
+virtualService:
+  enabled: true
+  gateways:
+    - knative-serving/knative-ingress-gateway

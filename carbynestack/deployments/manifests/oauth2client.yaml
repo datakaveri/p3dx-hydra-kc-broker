@@ -1,0 +1,46 @@
+# Copyright (c) 2026 - for information on the respective copyright owner
+# see the NOTICE file and/or the repository https://github.com/carbynestack/carbynestack.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Override of the OAuth2Client the Thymus chart's own release (cs-thymus) creates
+# (thymus/charts/thymus/templates/client.yaml). hydra-maester reconciles these spec
+# changes into Hydra's database.
+#
+# Applied via `kubectl apply -f`, NOT a Helm release: this object is already owned by
+# the cs-thymus Helm release, and Helm refuses to let a second release (e.g. a bridge
+# chart) adopt a resource another release already owns. kubectl apply has no such
+# restriction, so this stays a plain manifest, applied after `helmfile sync`.
+#
+# Keeps the same name (`thymus-client`) and secretName (`thymus-client-secret`) as the
+# chart default so the chart's Secret-injection wiring still works.
+#
+# When Hydra or its DB is recreated, Maester may issue a NEW client UUID — refresh
+# ~/.cs/config oauth2ClientId from `kubectl get secret thymus-client-secret` or
+# `./scripts/print-thymus-oauth-client-id.sh` (Hydra rejects unknown client_id →
+# invalid_client in the browser).
+#
+# Differences from the chart default:
+#   - scope adds `amphora:write`
+#   - skipConsent: false  (so Hydra invokes /iam/bridge/consent)
+#   - redirectUris updated to the CS CLI's local callback listener
+apiVersion: hydra.ory.sh/v1alpha1
+kind: OAuth2Client
+metadata:
+  name: thymus-client
+  namespace: default
+spec:
+  clientName: thymus-client
+  grantTypes:
+    - authorization_code
+    - refresh_token
+  responseTypes:
+    - id_token
+    - code
+  scope: "openid offline email amphora:write"
+  secretName: thymus-client-secret
+  tokenEndpointAuthMethod: none
+  skipConsent: false
+  redirectUris:
+    - http://127.0.0.1:32768/callback
+    - http://127.0.0.1:5555/callback

@@ -1,4 +1,4 @@
-# Root Helmfile: upstream Carbyne Stack releases + Thymus fork for Keycloak / Flask bridge.
+# Root Helmfile: upstream Carbyne Stack releases + Thymus fork for Keycloak / bridge.
 #
 # Run from the repository root:
 #   cd <repo-root>
@@ -7,7 +7,9 @@
 #
 # Fragments live under carbynestack/deployments/helmfile.d/
 # 0080.thymus.bridge.yaml replaces upstream 0080.thymus.yaml (Hydra → bridge, not Kratos UI).
-# Keycloak/bridge manifests: carbynestack/deployments/overlay/ (applied via scripts/).
+# 0085.bridge.yaml deploys the bridge itself (chart: carbynestack/deployments/charts/bridge),
+# requires KEYCLOAK_BROWSER_BASE_URL / KEYCLOAK_INTERNAL_BASE_URL / BRIDGE_CLIENT_SECRET —
+# see scripts/apply-manual-bridge-keycloak.sh and scripts/build-load-bridge-image.sh.
 
 helmfiles:
   - path: carbynestack/deployments/helmfile.d/0010.dbms.yaml
@@ -15,7 +17,8 @@ helmfiles:
   - path: carbynestack/deployments/helmfile.d/0030.istio.yaml
   - path: carbynestack/deployments/helmfile.d/0040.etcd.yaml
   - path: carbynestack/deployments/helmfile.d/0050.redis.yaml
-  - path: carbynestack/deployments/helmfile.d/0080.thymus.bridge.yaml
+  - path: carbynestack/deployments/helmfile.d/0080.thymus.yaml
+  - path: carbynestack/deployments/helmfile.d/0085.bridge.yaml
   - path: carbynestack/deployments/helmfile.d/0100.castor.yaml
   - path: carbynestack/deployments/helmfile.d/0200.amphora.yaml
   - path: carbynestack/deployments/helmfile.d/0300.ephemeral.yaml

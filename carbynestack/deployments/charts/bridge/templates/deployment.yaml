@@ -1,0 +1,86 @@
+#
+# Copyright (c) 2026 - for information on the respective copyright owner
+# see the NOTICE file and/or the repository https://github.com/carbynestack/carbynestack.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-secrets
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+stringData:
+  BRIDGE_CLIENT_SECRET: {{ required "bridge.clientSecret is required" .Values.bridge.clientSecret | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: bridge
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 5000
+          env:
+            - name: HYDRA_ADMIN_URL
+              value: {{ required "hydraAdminUrl is required" .Values.hydraAdminUrl | quote }}
+            - name: KEYCLOAK_BROWSER_BASE_URL
+              value: {{ required "keycloak.browserBaseUrl is required" .Values.keycloak.browserBaseUrl | quote }}
+            - name: KEYCLOAK_INTERNAL_BASE_URL
+              value: {{ required "keycloak.internalBaseUrl is required" .Values.keycloak.internalBaseUrl | quote }}
+            - name: KEYCLOAK_REALM
+              value: {{ .Values.keycloak.realm | quote }}
+            - name: KEYCLOAK_TLS_VERIFY
+              value: {{ .Values.keycloak.tlsVerify | quote }}
+            - name: BRIDGE_CLIENT_ID
+              value: {{ .Values.bridge.clientId | quote }}
+            - name: BRIDGE_CALLBACK_URL
+              value: {{ required "bridge.callbackUrl is required" .Values.bridge.callbackUrl | quote }}
+            - name: REQUIRED_ROLE
+              value: {{ .Values.bridge.requiredRole | quote }}
+            - name: BRIDGE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: BRIDGE_CLIENT_SECRET
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-svc
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    app: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: 5000
+      targetPort: 5000
+  type: ClusterIP

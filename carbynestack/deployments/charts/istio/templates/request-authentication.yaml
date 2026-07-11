@@ -57,20 +57,10 @@ spec:
       to:
         - operation:
             # Allow general access on all iam related endpoints
-            # PoC / bridge: Keycloak browser OIDC (Hydra login delegate) via ingress prefixes — see thymus-auth-poc VirtualService
+            # Bridge: /iam/bridge/* is the Hydra login delegate — Keycloak itself is
+            # external and not routed through this gateway; see charts/bridge's VirtualService
             notPaths: ["/iam/oauth/admin*"]
-            # Inter-VCP Ephemeral discovery (follower→master on HTTP :80; see VirtualService ephemeral)
-            paths:
-              [
-                "/iam/ui*",
-                "/iam/oauth/*",
-                "/iam/self-service*",
-                "/iam/bridge/*",
-                "/protobuf*",
-                "/keycloak*",
-                "/realms/*",
-                "/resources/*",
-              ]
+            paths: ["/iam/ui*", "/iam/oauth/*", "/iam/self-service*", "/iam/bridge/*"]
     - to:
         # Allow all MPC party interactions. AuthN and AuthZ is handled via mtls configured by ephemeral.
         - operation:

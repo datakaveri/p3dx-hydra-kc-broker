@@ -1,0 +1,55 @@
+#
+# Copyright (c) 2026 - for information on the respective copyright owner
+# see the NOTICE file and/or the repository https://github.com/carbynestack/carbynestack.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+#
+# Deploys the Keycloak login-delegate bridge: Hydra login/consent/logout via an
+# external Keycloak instead of Kratos UI, and the Istio route for /iam/bridge/*.
+#
+# The Hydra OAuth2Client override is NOT part of this release: that object is already
+# owned by the cs-thymus Helm release (Thymus's own chart creates it), and Helm refuses
+# to let a second release adopt a resource another release owns. It's applied separately
+# via `kubectl apply -f carbynestack/deployments/manifests/oauth2client.yaml`.
+#
+# Requires:
+#   - helmfile.d/0080.thymus.bridge.yaml (Hydra configured with login/consent/logout
+#     URLs under /iam/bridge/*)
+#   - An external Keycloak instance with realm KEYCLOAK_REALM and client cs-bridge
+#     already set up (see scripts/apply-manual-bridge-keycloak.sh)
+#   - The bridge image built and loaded into the cluster before `helmfile sync`:
+#       docker build -t cs-bridge:latest bridge/app/
+#       kind load docker-image cs-bridge:latest --name <cluster>
+#
+
+{{- $fqdn := (printf "PARTNER_FQDN_%s" (requiredEnv "PLAYER_ID")) | requiredEnv }}
+{{- $protocol := env "PROTOCOL" | default "http" }}
+
+releases:
+  - name: {{ requiredEnv "RELEASE_NAME" }}-bridge
+    chart: ../charts/bridge
+    wait: true
+    needs:
+      - {{ requiredEnv "RELEASE_NAME" }}-thymus
+    values:
+      - image:
+          repository: {{ env "BRIDGE_IMAGE_REPOSITORY" | default "cs-bridge" | quote }}
+          tag: {{ env "BRIDGE_IMAGE_TAG" | default "latest" | quote }}
+          pullPolicy: {{ env "BRIDGE_IMAGE_PULL_POLICY" | default "IfNotPresent" | quote }}
+      - hydraAdminUrl: {{ printf "http://%s-thymus-hydra-admin:4445" (requiredEnv "RELEASE_NAME") | quote }}
+      - keycloak:
+          realm: {{ env "KEYCLOAK_REALM" | default "data-exchange" | quote }}
+          browserBaseUrl: {{ requiredEnv "KEYCLOAK_BROWSER_BASE_URL" | quote }}
+          internalBaseUrl: {{ requiredEnv "KEYCLOAK_INTERNAL_BASE_URL" | quote }}
+          tlsVerify: {{ env "KEYCLOAK_TLS_VERIFY" | default "true" }}
+      - bridge:
+          clientId: {{ env "BRIDGE_CLIENT_ID" | default "cs-bridge" | quote }}
+          clientSecret: {{ requiredEnv "BRIDGE_CLIENT_SECRET" | quote }}
+          callbackUrl: {{ printf "%s://%s/iam/bridge/login/callback" $protocol $fqdn | quote }}
+          requiredRole: {{ env "REQUIRED_ROLE" | default "" | quote }}
+      - virtualService:
+          enabled: true
+          gateways:
+            - {{ env "CS_INGRESS_GATEWAY" | default "knative-serving/knative-ingress-gateway" | quote }}

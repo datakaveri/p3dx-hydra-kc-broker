@@ -1,0 +1,33 @@
+#
+# Copyright (c) 2026 - for information on the respective copyright owner
+# see the NOTICE file and/or the repository https://github.com/carbynestack/carbynestack.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Routes the bridge behind the same Istio Gateway Carbyne Stack already uses.
+# Keycloak is external (not deployed in-cluster) — the browser talks to it
+# directly at keycloak.browserBaseUrl, so no in-mesh Keycloak route is needed here.
+{{- if .Values.virtualService.enabled }}
+apiVersion: networking.istio.io/v1alpha3
+kind: VirtualService
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  hosts:
+    - "*"
+  gateways:
+    {{- range .Values.virtualService.gateways }}
+    - {{ . | quote }}
+    {{- end }}
+  http:
+    - name: bridge
+      match:
+        - uri:
+            prefix: /iam/bridge/
+      route:
+        - destination:
+            host: {{ .Release.Name }}-svc.{{ .Release.Namespace }}.svc.cluster.local
+            port:
+              number: 5000
+{{- end }}

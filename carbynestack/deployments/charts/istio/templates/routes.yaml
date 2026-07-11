@@ -161,18 +161,7 @@ spec:
   hosts:
     - "*"
   gateways:
-    {{- /* Follower discovery dials masterHost:masterPort (DISCOVERY_MASTER_PORT, default 80).
-       Inter-VCP traffic hits the public ingress (e.g. Knative HTTP :80). When TLS is off,
-       cs-service-gateway-mtls is not rendered — listing only mtls left this VS with no
-       Gateway → /protobuf.Discovery never routed → gRPC Unavailable / CrashLoop on follower. */}}
-    {{- if (.Values.ingressGateway) }}
-    - {{ .Values.ingressGateway }}
-    {{- end }}
-    {{- if .Values.tls.enabled }}
     - cs-service-gateway-mtls
-    {{- else if not (.Values.ingressGateway) }}
-    - cs-service-gateway
-    {{- end }}
   http:
     - match:
         - uri:

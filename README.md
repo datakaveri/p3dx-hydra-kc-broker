@@ -1,11 +1,17 @@
-# Carbyne Stack + Keycloak / Flask bridge — TLS deployment
+# Carbyne Stack + Keycloak bridge — TLS deployment
 
-Deploy a two-cluster Carbyne Stack Virtual Cloud (`kind-apollo` + `kind-starbuck`) over HTTPS, with Hydra delegating login, consent, and logout to a **Flask bridge** backed by **Keycloak** instead of the default Kratos UI.
+Deploy a two-cluster Carbyne Stack Virtual Cloud (`kind-apollo` + `kind-starbuck`) over HTTPS, with Hydra delegating login, consent, and logout to a small **Go bridge** service backed by an **external Keycloak** instance instead of the default Kratos UI.
 
 ## What this deploys
 
 - Carbyne Stack Helmfile releases from `carbynestack/deployments/helmfile.d/`, with **Thymus** forked in `helmfile.d/0080.thymus.bridge.yaml` (Hydra → bridge; Kratos UI off)
-- **Keycloak**, **bridge**, and extra Istio routes from `carbynestack/deployments/overlay/`, applied after each `helmfile sync` via `scripts/apply-manual-bridge-keycloak.sh`
+- The **bridge**, its Hydra `OAuth2Client` override, and its Istio route as a normal Helmfile release: `helmfile.d/0085.bridge.yaml` (chart: `carbynestack/deployments/charts/bridge`) — deployed by the same `helmfile sync` as everything else
+
+Keycloak is **not** deployed by this repo — bring your own instance (e.g. running locally) and point the bridge at it via the `KEYCLOAK_*` env vars below.
+
+The bridge container image is not published anywhere — build and `kind load` it yourself with `scripts/build-load-bridge-image.sh` **before** `helmfile sync` (the Deployment uses `imagePullPolicy: IfNotPresent`, so the image must already be in the cluster). One thing stays outside Helm entirely, since it isn't a Kubernetes resource: syncing your redirect URI onto the external Keycloak's `cs-bridge` client, via `scripts/apply-manual-bridge-keycloak.sh`, run after `helmfile sync`.
+
+Everything else (platform setup, TLS certs, Istio/Knative config) is exactly the upstream [Carbyne Stack manual deployment guide](https://carbynestack.io/documentation/getting-started/deployment/manual/stack/) — this repo intentionally doesn't fork or patch any of it.
 
 ## Prerequisites
 
@@ -23,31 +29,55 @@ On each cluster, `PARTNER_FQDN_${PLAYER_ID}` and the bridge `PUBLIC_FQDN` must u
 
 ---
 
-## Step 1 — `helmfile sync`
+## Step 1 — Build the bridge image, then `helmfile sync`
+
+Keycloak is external — you run it yourself (e.g. locally) with realm `data-exchange` and
+a `cs-bridge` client already created. Both clusters point at the **same** Keycloak
+instance; you supply the URLs at which it's actually reachable from each context
+(browser, in-cluster pod, and the shell you run scripts from are three different vantage
+points — "localhost" is not the same address in all three unless you're doing everything
+on one machine).
+
+`KEYCLOAK_BROWSER_BASE_URL` / `KEYCLOAK_INTERNAL_BASE_URL` / `BRIDGE_CLIENT_SECRET` are
+required by the bridge chart at `helmfile sync` time; set them once, they're the same for
+both clusters:
+
+```bash
+export KEYCLOAK_BROWSER_BASE_URL="http://localhost:8080"   # reachable from your browser
+export KEYCLOAK_INTERNAL_BASE_URL="http://172.18.0.1:8080" # reachable from cluster pods
+export BRIDGE_CLIENT_SECRET="<cs-bridge client secret>"
+```
+
+**If Keycloak runs locally as a Docker container** (e.g. `docker run ... quay.io/keycloak/keycloak`,
+not inside the kind clusters), `localhost` does **not** work for `KEYCLOAK_INTERNAL_BASE_URL` —
+inside a pod, `localhost` is the pod itself. Use the `kind` Docker network's own gateway
+IP instead, which both apollo's and starbuck's kind nodes can reach (same host, same
+Docker network) and which routes to any port your Keycloak container published:
+
+```bash
+docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}'   # e.g. 172.18.0.1
+```
+
+**If Keycloak is remote** (a real hostname — internal DNS, VPN, public internet), this
+whole problem disappears: a real hostname resolves the same from your browser, from pods,
+and from your shell, so all three `KEYCLOAK_*_BASE_URL` variables (see Step 2 for
+`KEYCLOAK_ADMIN_BASE_URL`) are typically just the same URL, e.g.
+`https://keycloak.example.org`. Add `KEYCLOAK_TLS_VERIFY=false` (bridge) /
+`KEYCLOAK_ADMIN_INSECURE=1` (sync script) if it's on a self-signed or internal CA cert.
 
 Deploy **follower first**, then **leader** (same order as upstream Carbyne Stack).
 
-**Starbuck (follower)** — Ephemeral discovery must reach the leader over HTTPS:
-
 ```bash
+# Starbuck (follower) — Ephemeral discovery must reach the leader over HTTPS
 kubectl config use-context kind-starbuck
-export PLAYER_ID=1
-export DISCOVERY_MASTER_PORT=443
-export TLS_SECRET_NAME=starbuck-tls-secret-generic
+export PLAYER_ID=1 DISCOVERY_MASTER_PORT=443 TLS_SECRET_NAME=starbuck-tls-secret-generic CLUSTER_NAME=starbuck
+./scripts/build-load-bridge-image.sh && helmfile sync
 
-helmfile deps   # if needed
-helmfile sync
-```
-
-**Apollo (leader):**
-
-```bash
+# Apollo (leader)
 kubectl config use-context kind-apollo
-export PLAYER_ID=0
-export TLS_SECRET_NAME=apollo-tls-secret-generic
+export PLAYER_ID=0 TLS_SECRET_NAME=apollo-tls-secret-generic CLUSTER_NAME=apollo
 unset DISCOVERY_MASTER_PORT
-
-helmfile sync
+./scripts/build-load-bridge-image.sh && helmfile sync
 ```
 
 Wait until pods are ready on both clusters.
@@ -58,61 +88,22 @@ After **every** `helmfile sync`, repeat **Steps 2–4**.
 
 ---
 
-## Step 2 — Keycloak + bridge overlay
+## Step 2 — Sync Keycloak redirect URI
 
-One Keycloak instance on **apollo**. Starbuck runs the bridge only. A third pass on apollo registers both redirect URIs on the `cs-bridge` client.
-
-| Variable | Apollo (1) | Starbuck (2) | Apollo (3) |
-|----------|------------|--------------|------------|
-| `SKIP_KEYCLOAK` | unset | `1` | unset |
-| `SYNC_KEYCLOAK_REDIRECTS_ONLY` | — | — | `1` |
-| `PUBLIC_SCHEME` | `https` | `https` | `https` |
-| `PUBLIC_FQDN` | `$APOLLO_FQDN` | `$STARBUCK_FQDN` | `$APOLLO_FQDN` |
-| `KEYCLOAK_*_BASE_URL` | default | apollo URLs | — |
-| `KEYCLOAK_EXTRA_REDIRECT_URIS` | — | — | starbuck callback |
-
-### 2.1 Apollo — Keycloak + bridge
+Registers a cluster's bridge callback URL on the external Keycloak's `cs-bridge` client —
+a Keycloak Admin API call, not a Kubernetes resource, so Helm can't manage it. Doesn't
+touch `kubectl` at all; run once per cluster, in either order (redirect URIs merge
+additively):
 
 ```bash
-kubectl config use-context kind-apollo
-unset SKIP_KEYCLOAK
+export KEYCLOAK_ADMIN_BASE_URL="http://localhost:8080"   # reachable from this shell
+export KEYCLOAK_ADMIN_PASSWORD="<your Keycloak admin password>"
 
-export PUBLIC_SCHEME=https
-export PUBLIC_FQDN="${APOLLO_FQDN}"
-export CLUSTER_NAME=apollo
-export RELEASE_NAME=cs
-
-./scripts/apply-manual-bridge-keycloak.sh
+PUBLIC_SCHEME=https PUBLIC_FQDN="${APOLLO_FQDN}"   ./scripts/apply-manual-bridge-keycloak.sh
+PUBLIC_SCHEME=https PUBLIC_FQDN="${STARBUCK_FQDN}" ./scripts/apply-manual-bridge-keycloak.sh
 ```
 
-### 2.2 Starbuck — bridge only
-
-```bash
-kubectl config use-context kind-starbuck
-export SKIP_KEYCLOAK=1
-
-export PUBLIC_SCHEME=https
-export PUBLIC_FQDN="${STARBUCK_FQDN}"
-export CLUSTER_NAME=starbuck
-export RELEASE_NAME=cs
-export KEYCLOAK_BROWSER_BASE_URL="https://${APOLLO_FQDN}/keycloak"
-export KEYCLOAK_INTERNAL_BASE_URL="https://${APOLLO_FQDN}/keycloak"
-
-./scripts/apply-manual-bridge-keycloak.sh
-```
-
-### 2.3 Apollo — both redirect URIs
-
-```bash
-kubectl config use-context kind-apollo
-
-export PUBLIC_SCHEME=https
-export PUBLIC_FQDN="${APOLLO_FQDN}"
-export KEYCLOAK_EXTRA_REDIRECT_URIS="https://${STARBUCK_FQDN}/iam/bridge/login/callback"
-SYNC_KEYCLOAK_REDIRECTS_ONLY=1 ./scripts/apply-manual-bridge-keycloak.sh
-```
-
-If needed, add `https://${STARBUCK_FQDN}/iam/bridge/login/callback` in Keycloak Admin → realm `data-exchange` → Clients → `cs-bridge`.
+If needed, add a callback URL manually in Keycloak Admin → realm `data-exchange` → Clients → `cs-bridge`.
 
 ---
 
@@ -149,11 +140,12 @@ Each cluster has its own UUID; map them to the matching provider in `~/.cs/confi
 
 ### `~/.cs/config`
 
-Use [`examples/cs-config.https.two-vcp.template.json`](examples/cs-config.https.two-vcp.template.json):
+For each provider (apollo, starbuck), set:
 
-- All URLs `https://` with the correct `*.sslip.io` host per provider
+- `thymusServiceUrl`: `https://<PROVIDER_FQDN>/iam/oauth`
+- `oauth2ClientId`: from `print-thymus-oauth-client-id.sh` above
+- All other CS service URLs (`amphoraServiceUrl`, `castorServiceUrl`, `ephemeralServiceUrl`) as `https://<PROVIDER_FQDN>/...` per the standard Carbyne Stack CLI config layout
 - `noSslValidation: true` for self-signed certs
-- See [`examples/README.md`](examples/README.md) if your `cs.jar` rejects `thymusServiceUrl`
 
 Details: https://carbynestack.io/documentation/getting-started/cli/
 
